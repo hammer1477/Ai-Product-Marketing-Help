@@ -23,6 +23,10 @@ export interface TextGenerationProvider {
      * "fast" (default) for quick, literal tasks.
      */
     tier?: "fast" | "expert";
+    /** How long to wait for the answer before giving up (ms). Large outputs need longer. */
+    timeoutMs?: number;
+    /** Retries on transient failure. 0 when a retry could not finish in the caller's time budget. */
+    retries?: number;
   }): Promise<{ data: T; usage: Usage & { inputTokens: number; outputTokens: number } }>;
 }
 

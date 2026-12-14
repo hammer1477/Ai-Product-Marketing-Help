@@ -17,7 +17,7 @@ import { anchorToProduct } from "../orchestration/productPalette";
 import { measureProductColor } from "../images/productColor";
 import { toDataUri } from "../orchestration/toDataUri";
 import type { CreativeBrief, CreativeContent } from "../orchestration/types";
-import { campaignSchema, matchAds, normalizePlan, type RawCampaign } from "./plan";
+import { campaignCoreSchema, campaignRolloutSchema, matchAds, normalizePlan, type RawCampaign } from "./plan";
 import { claimScrubber, dropEmptyBlocks, sellerText } from "../orchestration/claims";
 import { CAMPAIGN_STRATEGIST, IMAGE_QUALITY } from "../ai/personas";
 
@@ -82,10 +82,14 @@ export async function runCampaignGeneration(jobId: string): Promise<{ campaignId
 
   const angles = projects.map((p) => angleById(p.angle)).filter((a): a is CopyAngle => Boolean(a));
   const modelImage = await toModelImage(original).catch(() => undefined);
-  const [{ data: written }, cutout] = await Promise.all([
+  // The ads and the playbook are written at the same time: the ads don't
+  // wait on the playbook, and neither call has to carry the whole campaign.
+  const [{ data: core }, rollout, cutout] = await Promise.all([
     writeCampaign({ brief, analysis, image: modelImage, brand, angles }),
+    writeRollout({ brief, brand, angles }),
     cutoutPromise,
   ]);
+  const written: RawCampaign = { ...core, rollout: rollout ?? core.rollout };
 
   // Unbackable claims ("viral", "in stock") are stripped from every ad and
   // its social copy — the prompt forbids them, this catches what slips.
@@ -114,9 +118,15 @@ export async function runCampaignGeneration(jobId: string): Promise<{ campaignId
     format: formatForPlatform(brief.targetPlatform),
   };
 
-  const background = await getImageProvider()
-    .generate({ prompt: `${style.backgroundPrompt}. ${IMAGE_QUALITY}`, mode: "text-to-image", width: BACKGROUND_RESOLUTION, height: BACKGROUND_RESOLUTION })
-    .then((r) => toDataUri(r.imageUrl))
+  // Capped: the whole job has 300s, and a slow image service must not eat
+  // the time the ads need to render. Past the cap, designs use their lit
+  // gradient grounds.
+  const background = await Promise.race([
+    getImageProvider()
+      .generate({ prompt: `${style.backgroundPrompt}. ${IMAGE_QUALITY}`, mode: "text-to-image", width: BACKGROUND_RESOLUTION, height: BACKGROUND_RESOLUTION })
+      .then((r) => toDataUri(r.imageUrl)),
+    new Promise<never>((_, reject) => setTimeout(() => reject(new Error("background took over 45s")), 45_000)),
+  ])
     .catch((err) => {
       console.error("Campaign background failed, using gradient grounds:", err);
       return undefined;
@@ -184,7 +194,7 @@ export async function runCampaignGeneration(jobId: string): Promise<{ campaignId
   return { campaignId };
 }
 
-function writeCampaign(args: {
+export function writeCampaign(args: {
   brief: CreativeBrief;
   analysis: ImageAnalysisResult | null;
   image?: string;
@@ -212,9 +222,7 @@ function writeCampaign(args: {
       "catalogue below that suit it. " +
       "STEP 4 - THE ADS: one ad per assigned angle, in order. Each ad's poster copy commits fully to its " +
       "angle and pulls on the big idea; keep every poster string short enough to read at a glance. Write " +
-      "its social copy and pick its placements. " +
-      "STEP 5 - THE PLAYBOOK: how the client launches, tests, reads results and scales — concrete enough " +
-      "for a beginner to follow in Meta Ads Manager.\n\n" +
+      "its social copy and pick its placements. (The launch playbook is written separately.)\n\n" +
       "POSTER DESIGN CATALOGUE (id: name — look (scheme; suits)):\n" +
       TEMPLATE_CATALOGUE,
     temperature: 0.7,
@@ -254,6 +262,63 @@ function writeCampaign(args: {
         ? [{ role: "user" as const, content: `Write every line — posters, captions, ad text — in the brand voice: ${brand.voice}.` }]
         : []),
     ],
-    schema: campaignSchema(angles.length),
+    schema: campaignCoreSchema(angles.length),
+    // The biggest answer in the app. It gets most of the job's 300s; a
+    // retry could never finish inside it, so a failure fails fast instead.
+    timeoutMs: 200_000,
+    retries: 0,
   });
+}
+
+/**
+ * The launch playbook — phases, budget, test setup, KPIs, calendar. Written
+ * in parallel with the ads. It never fails the campaign: a timeout on the
+ * expert model retries once on the fast one, and if that fails too the plan
+ * goes out without a playbook rather than without its ads.
+ */
+export async function writeRollout(args: { brief: CreativeBrief; brand: BrandKit | null; angles: CopyAngle[] }) {
+  const { brief, brand, angles } = args;
+  const request = (tier: "expert" | "fast", timeoutMs: number) =>
+    getTextProvider().generateJSON<Pick<RawCampaign, "rollout">>({
+      system:
+        CAMPAIGN_STRATEGIST +
+        " You are writing the launch playbook for a paid and organic Instagram and Facebook campaign for a " +
+        "small-business client who is not a marketer: how they launch, test the ads against each other, read " +
+        "results and scale the winner — concrete enough for a beginner to follow in Meta Ads Manager. The ads " +
+        "are already made, one per angle listed. Never promise results, discounts, shipping or stock the seller " +
+        "didn't state.",
+      temperature: 0.5,
+      tier,
+      messages: [
+        {
+          role: "user",
+          content: JSON.stringify({
+            seller: {
+              name: brief.name,
+              category: brief.category,
+              objective: brief.objective,
+              targetPlatform: brief.targetPlatform,
+              description: brief.description,
+              fields: brief.attributes,
+            },
+            brand: brand ? { name: brand.brandName } : null,
+            ads: angles.map((a, i) => ({ order: i + 1, id: a.id, angle: a.label, brief: a.brief })),
+          }),
+        },
+      ],
+      schema: campaignRolloutSchema(angles.length),
+      timeoutMs,
+      retries: 0,
+    });
+  try {
+    return (await request("expert", 150_000)).data.rollout;
+  } catch (err) {
+    console.warn("Campaign playbook (expert) failed, retrying on the fast model:", (err as Error).message.slice(0, 200));
+    try {
+      return (await request("fast", 90_000)).data.rollout;
+    } catch (err2) {
+      console.error("Campaign playbook failed; the campaign goes out without it:", (err2 as Error).message.slice(0, 200));
+      return undefined;
+    }
+  }
 }

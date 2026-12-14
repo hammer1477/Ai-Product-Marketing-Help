@@ -29,27 +29,32 @@ function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-export async function callGemini(model: string, body: unknown, opts: { retries?: number } = {}): Promise<any> {
+export async function callGemini(
+  model: string,
+  body: unknown,
+  opts: { retries?: number; timeoutMs?: number } = {},
+): Promise<any> {
   const fallback = FALLBACK_MODEL[model];
+  const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS;
   try {
     // With somewhere to fall back to, don't spend long waiting out an
     // overloaded model: one retry, then switch.
-    return await callModel(model, body, opts.retries ?? (fallback ? 1 : MAX_RETRIES));
+    return await callModel(model, body, opts.retries ?? (fallback ? 1 : MAX_RETRIES), timeoutMs);
   } catch (err) {
     if (fallback && err instanceof Error && /\((429|500|503)\)/.test(err.message)) {
       console.warn(`Gemini ${model} unavailable, falling back to ${fallback}`);
-      return callModel(fallback, body);
+      return callModel(fallback, body, MAX_RETRIES, timeoutMs);
     }
     throw err;
   }
 }
 
-async function callModel(model: string, body: unknown, retries = MAX_RETRIES): Promise<any> {
+async function callModel(model: string, body: unknown, retries = MAX_RETRIES, timeoutMs = REQUEST_TIMEOUT_MS): Promise<any> {
   let lastError: Error | null = null;
 
   for (let attempt = 0; attempt <= retries; attempt++) {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
       const res = await fetch(`${BASE_URL}/models/${model}:generateContent?key=${getApiKey()}`, {
@@ -78,7 +83,7 @@ async function callModel(model: string, body: unknown, retries = MAX_RETRIES): P
       if ((err as { final?: boolean }).final) throw err;
       const isAbort = err instanceof Error && err.name === "AbortError";
       lastError = isAbort
-        ? new Error(`Gemini request timed out after ${REQUEST_TIMEOUT_MS}ms for model ${model}`)
+        ? new Error(`Gemini request timed out after ${timeoutMs}ms for model ${model}`)
         : (err as Error);
       if (attempt < retries) {
         await sleep(BACKOFF_MS[attempt] + Math.random() * 1000);

@@ -78,7 +78,7 @@ export default async function CampaignPage({ params }: { params: Promise<{ campa
           <div>
             <p className="font-medium">The campaign couldn&apos;t be finished, so your credits were refunded.</p>
             <p className="text-muted-foreground">
-              This is usually a busy AI service. Try again from the{" "}
+              This is usually a slow or busy AI service. Try again from the{" "}
               {product ? (
                 <Link href={`/products/${product.id}`} className="underline underline-offset-4">product page</Link>
               ) : (

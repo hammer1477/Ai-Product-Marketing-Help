@@ -139,6 +139,34 @@ const AD_SCHEMA = {
   required: ["angle", "rationale", "headline", "productName", "description", "sellingPoints", "ctaLabel", "blocks", "placements", "social"],
 };
 
+/**
+ * The campaign is written in two calls that run at the same time: the core
+ * (facts, strategy, look, the ads — everything the ads need to be built)
+ * and the rollout playbook. One call writing both took longer than a
+ * request may run, and the ads waited on the playbook for nothing.
+ */
+export function campaignCoreSchema(adCount: number) {
+  const full = campaignSchema(adCount);
+  const { rollout: _rollout, ...properties } = full.properties;
+  void _rollout;
+  return {
+    ...full,
+    properties,
+    propertyOrdering: full.propertyOrdering.filter((p) => p !== "rollout"),
+    required: full.required.filter((p) => p !== "rollout"),
+  };
+}
+
+export function campaignRolloutSchema(adCount: number) {
+  const full = campaignSchema(adCount);
+  return {
+    type: "object",
+    properties: { rollout: full.properties.rollout },
+    propertyOrdering: ["rollout"],
+    required: ["rollout"],
+  };
+}
+
 export function campaignSchema(adCount: number) {
   return {
     type: "object",

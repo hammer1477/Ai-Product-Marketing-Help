@@ -23,8 +23,11 @@ export class GeminiTextGenerationProvider implements TextGenerationProvider {
     images?: string[];
     temperature?: number;
     tier?: "fast" | "expert";
+    timeoutMs?: number;
+    retries?: number;
   }) {
     const expert = args.tier === "expert";
+    const callOpts = { timeoutMs: args.timeoutMs, retries: args.retries };
     // Images ride on the first user turn, so the model reads the product
     // brief with the product in front of it.
     const imageParts = await Promise.all(
@@ -51,14 +54,14 @@ export class GeminiTextGenerationProvider implements TextGenerationProvider {
 
     let result;
     try {
-      result = await callGemini(expert ? EXPERT_MODEL : MODEL, body);
+      result = await callGemini(expert ? EXPERT_MODEL : MODEL, body, callOpts);
     } catch (err) {
       // A model that doesn't take a thinking budget answers 400; the work
       // still matters more than the reasoning, so ask again without it.
       if (!expert || !(err instanceof Error) || !/\(400\)/.test(err.message) || !/thinking/i.test(err.message)) throw err;
       const { thinkingConfig: _unused, ...plainConfig } = body.generationConfig as Record<string, unknown>;
       void _unused;
-      result = await callGemini(EXPERT_MODEL, { ...body, generationConfig: plainConfig });
+      result = await callGemini(EXPERT_MODEL, { ...body, generationConfig: plainConfig }, callOpts);
     }
     // With thinking on, the first parts can be thought summaries; the answer
     // is the last text part.
