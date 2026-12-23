@@ -80,7 +80,7 @@ export default async function CreditsPage() {
         </div>
       </div>
 
-      {unlimited ? (
+      {unlimited && (
         <Card>
           <CardContent className="flex items-center gap-3 py-2 text-sm">
             <Sparkles className="size-4" />
@@ -89,8 +89,14 @@ export default async function CreditsPage() {
               : `You're the ${honorific.title} — unlimited credits, nothing to buy.`}
           </CardContent>
         </Card>
-      ) : (
+      )}
+      {(!unlimited || profile.role === "owner") && (
         <section className="flex flex-col gap-3">
+          {profile.role === "owner" && (
+            <p className="rounded-lg border border-dashed px-4 py-3 text-sm text-muted-foreground">
+              Preview: this is what customers see on this page. When someone pays, add their credits from Admin → Users.
+            </p>
+          )}
           {profile.role === "friend" && (
             <p className="rounded-lg border border-slate-400/40 bg-slate-200/30 px-4 py-3 text-sm dark:bg-slate-300/10">
               You&apos;re a friend of the {honorific.title} — your 10,000 free credits were a gift. Top up below any time.
