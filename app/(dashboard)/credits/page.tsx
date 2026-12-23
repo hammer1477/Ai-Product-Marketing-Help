@@ -184,19 +184,19 @@ function HowToPay() {
     <Card>
       <CardHeader>
         <CardTitle className="text-base">Pay with InstaPay</CardTitle>
-        <CardDescription>Pick a pack below, then:</CardDescription>
+        <CardDescription>How buying credits works:</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
         <ol className="flex list-decimal flex-col gap-1.5 pl-5 text-sm">
           <li>
-            Send the pack&apos;s price by <span className="font-medium">InstaPay</span> to{" "}
+            Tap <span className="font-medium">Buy</span> on a pack to message us on WhatsApp, or call{" "}
             <span className="select-all font-semibold tabular-nums">{PAYMENT_PHONE}</span>.
           </li>
-          <li>Send the transfer screenshot and your account email on WhatsApp, or call the same number.</li>
-          <li>We add the credits to your account as soon as the payment is confirmed.</li>
+          <li>We reply with the InstaPay account to send the payment to.</li>
+          <li>Send the payment and the transfer screenshot, and we add the credits to your account.</li>
         </ol>
         <div className="flex flex-wrap items-center gap-2">
-          <Button render={<a href={whatsappLink("Hi! I'd like to buy credits.")} target="_blank" rel="noreferrer" />} nativeButton={false} className="gap-1.5">
+          <Button render={<a href={whatsappLink("Hi! I'd like to buy credits. Could you send me the InstaPay account to pay to?")} target="_blank" rel="noreferrer" />} nativeButton={false} className="gap-1.5">
             <MessageCircle className="size-4" /> WhatsApp {PAYMENT_PHONE}
           </Button>
           <Button render={<a href={callLink} />} nativeButton={false} variant="outline" className="gap-1.5">
