@@ -1,47 +1,16 @@
 import { redirect } from "next/navigation";
-import { Check, CircleAlert, Sparkles } from "lucide-react";
+import { MessageCircle, Phone, Sparkles } from "lucide-react";
 import { createClient } from "@/lib/db/supabase/server";
 import { getCreditBalance } from "@/lib/credits/getBalance";
 import { formatCredits } from "@/lib/credits/format";
 import { GENERATION_COST_CREDITS } from "@/lib/credits/pricing";
-import { CREDIT_PACKS, formatPrice, generationsIn } from "@/lib/credits/packs";
+import { CREDIT_PACKS, DISCOUNT_PERCENT, formatPrice, generationsIn } from "@/lib/credits/packs";
+import { PAYMENT_PHONE, callLink, purchaseMessage, whatsappLink } from "@/lib/credits/payment";
 import { getMasterHonorific, getProfile, hasUnlimitedCredits, honorificFor, type Honorific } from "@/lib/profile/getProfile";
-import { fulfillCheckoutSession, getStripe, paymentsEnabled } from "@/lib/payments/stripe";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
-import { startCheckout } from "./actions";
-
-type Notice = { tone: "success" | "error" | "info"; text: string };
-
-const ERRORS: Record<string, string> = {
-  "payments-disabled": "Payments aren't switched on yet. Check back soon.",
-  "unknown-pack": "That credit pack doesn't exist.",
-  "checkout-failed": "Couldn't start checkout. Please try again.",
-};
-
-/**
- * Back from Stripe: grant the credits now rather than waiting on the
- * webhook, so the balance is right the moment the page loads. Idempotent
- * with the webhook, so whichever arrives second does nothing.
- */
-async function noticeForReturn(sessionId: string, userId: string): Promise<Notice> {
-  try {
-    const session = await getStripe().checkout.sessions.retrieve(sessionId);
-    if (session.client_reference_id !== userId) {
-      return { tone: "error", text: "That checkout belongs to a different account." };
-    }
-    if (session.payment_status !== "paid") {
-      return { tone: "info", text: "Payment is processing. Credits are added as soon as it clears." };
-    }
-    const { credits } = await fulfillCheckoutSession(session);
-    return { tone: "success", text: `Payment received. ${credits.toLocaleString("en-US")} credits added to your account.` };
-  } catch (err) {
-    console.error("Checkout return failed:", err);
-    return { tone: "error", text: "We couldn't confirm that payment yet. If you were charged, credits will appear shortly." };
-  }
-}
 
 type Txn = {
   id: string;
@@ -62,7 +31,8 @@ function describe(txn: Txn, h: Honorific): { label: string; delta: string; muted
     case "gift":
       return { label: `A gift from the ${h.title}`, delta: `+${n.toLocaleString("en-US")}` };
     case "adjust":
-      return { label: "Adjustment", delta: `${n > 0 ? "+" : ""}${n.toLocaleString("en-US")}` };
+      // Credits added by hand after an InstaPay payment arrive as adjustments.
+      return { label: n > 0 ? "Credits added" : "Adjustment", delta: `${n > 0 ? "+" : ""}${n.toLocaleString("en-US")}` };
     case "reserve": {
       const what = txn.generation_jobs?.kind === "photoshoot" ? "Photoshoot shot" : "Ad generation";
       if (txn.status === "refunded") return { label: `${what} failed — refunded`, delta: "0", muted: true };
@@ -74,24 +44,13 @@ function describe(txn: Txn, h: Honorific): { label: string; delta: string; muted
   }
 }
 
-export default async function CreditsPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ session_id?: string; cancelled?: string; error?: string }>;
-}) {
-  const params = await searchParams;
+export default async function CreditsPage() {
   const supabase = await createClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();
   if (!user) redirect("/login?redirectTo=/credits");
 
-  let notice: Notice | null = null;
-  if (params.session_id && paymentsEnabled()) notice = await noticeForReturn(params.session_id, user.id);
-  else if (params.cancelled) notice = { tone: "info", text: "Checkout cancelled. You weren't charged." };
-  else if (params.error) notice = { tone: "error", text: ERRORS[params.error] ?? "Something went wrong." };
-
-  // Read after fulfilment so a just-bought pack is already in the balance.
   const [{ balance, reserved }, profile, { data: txns }] = await Promise.all([
     getCreditBalance(user.id),
     getProfile(user.id),
@@ -105,7 +64,6 @@ export default async function CreditsPage({
   // The owner's own honorific; anyone else sees the owner's.
   const honorific = profile.role === "owner" ? honorificFor(profile.gender) : await getMasterHonorific();
   const spendable = Number(balance) - Number(reserved);
-  const enabled = paymentsEnabled();
 
   return (
     <div className="flex flex-col gap-8">
@@ -121,20 +79,6 @@ export default async function CreditsPage({
           <p className="text-3xl font-semibold tabular-nums">{unlimited ? "∞" : formatCredits(spendable)}</p>
         </div>
       </div>
-
-      {notice && (
-        <div
-          role="status"
-          className={cn(
-            "flex items-start gap-2 rounded-lg border px-4 py-3 text-sm",
-            notice.tone === "success" && "border-emerald-500/40 bg-emerald-500/10",
-            notice.tone === "error" && "border-destructive/40 bg-destructive/10",
-          )}
-        >
-          {notice.tone === "success" ? <Check className="mt-0.5 size-4 shrink-0" /> : <CircleAlert className="mt-0.5 size-4 shrink-0" />}
-          {notice.text}
-        </div>
-      )}
 
       {unlimited ? (
         <Card>
@@ -152,38 +96,45 @@ export default async function CreditsPage({
               You&apos;re a friend of the {honorific.title} — your 10,000 free credits were a gift. Top up below any time.
             </p>
           )}
-          {!enabled && (
-            <p className="text-sm text-muted-foreground">Purchasing is coming soon — packs are shown for reference.</p>
-          )}
+          <HowToPay />
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
             {CREDIT_PACKS.map((pack) => (
               <Card key={pack.id} className={cn(pack.popular && "ring-2 ring-foreground")}>
                 <CardHeader>
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <CardTitle>{pack.name}</CardTitle>
-                    {pack.popular && <Badge>Most popular</Badge>}
+                    <div className="flex gap-1.5">
+                      {pack.popular && <Badge variant="outline">Most popular</Badge>}
+                      <Badge className="bg-emerald-600 text-white hover:bg-emerald-600">{DISCOUNT_PERCENT}% OFF</Badge>
+                    </div>
                   </div>
                   <CardDescription>{pack.blurb}</CardDescription>
                 </CardHeader>
                 <CardContent className="flex flex-col gap-4">
                   <div>
-                    <p className="text-3xl font-semibold">{formatPrice(pack.priceCents)}</p>
+                    <p className="flex items-baseline gap-2">
+                      <span className="text-3xl font-semibold">{formatPrice(pack.priceCents)}</span>
+                      <span className="text-base text-muted-foreground line-through">{formatPrice(pack.listPriceCents)}</span>
+                    </p>
                     <p className="text-sm text-muted-foreground">
                       {pack.credits.toLocaleString("en-US")} credits · about {generationsIn(pack).toLocaleString("en-US")} ads
                     </p>
                   </div>
-                  <form action={startCheckout}>
-                    <input type="hidden" name="packId" value={pack.id} />
-                    <Button type="submit" className="w-full" variant={pack.popular ? "default" : "outline"} disabled={!enabled}>
-                      Buy {pack.name}
-                    </Button>
-                  </form>
+                  {/* Opens WhatsApp with the order written out: pack, amount and account. */}
+                  <Button
+                    render={<a href={whatsappLink(purchaseMessage(pack, user.email))} target="_blank" rel="noreferrer" />}
+                    nativeButton={false}
+                    className="w-full gap-1.5"
+                    variant={pack.popular ? "default" : "outline"}
+                  >
+                    <MessageCircle className="size-4" /> Buy {pack.name}
+                  </Button>
                 </CardContent>
               </Card>
             ))}
           </div>
           <p className="text-xs text-muted-foreground">
-            One-time payments, no subscription. Credits never expire. Failed generations are refunded automatically.
+            One-time payments by InstaPay, no subscription. Credits never expire. Failed generations are refunded automatically.
           </p>
         </section>
       )}
@@ -218,5 +169,35 @@ export default async function CreditsPage({
         </CardContent>
       </Card>
     </div>
+  );
+}
+
+/** InstaPay steps and the number to pay and contact. */
+function HowToPay() {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">Pay with InstaPay</CardTitle>
+        <CardDescription>Pick a pack below, then:</CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-4">
+        <ol className="flex list-decimal flex-col gap-1.5 pl-5 text-sm">
+          <li>
+            Send the pack&apos;s price by <span className="font-medium">InstaPay</span> to{" "}
+            <span className="select-all font-semibold tabular-nums">{PAYMENT_PHONE}</span>.
+          </li>
+          <li>Send the transfer screenshot and your account email on WhatsApp, or call the same number.</li>
+          <li>We add the credits to your account as soon as the payment is confirmed.</li>
+        </ol>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button render={<a href={whatsappLink("Hi! I'd like to buy credits.")} target="_blank" rel="noreferrer" />} nativeButton={false} className="gap-1.5">
+            <MessageCircle className="size-4" /> WhatsApp {PAYMENT_PHONE}
+          </Button>
+          <Button render={<a href={callLink} />} nativeButton={false} variant="outline" className="gap-1.5">
+            <Phone className="size-4" /> Call {PAYMENT_PHONE}
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
   );
 }

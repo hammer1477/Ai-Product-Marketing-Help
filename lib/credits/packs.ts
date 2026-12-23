@@ -1,25 +1,34 @@
 import { GENERATION_COST_CREDITS } from "./pricing";
 
-// Credit packs sold through Stripe Checkout. Prices live here, not in the
-// Stripe dashboard: Checkout is created with inline price_data, so changing
-// a price is a code change and there's no product catalogue to keep in sync.
+// Credit packs, paid by InstaPay. The customer sends the pack's price to
+// the InstaPay number (see payment.ts), then contacts us; credits are added
+// by hand from Admin → Users. Prices live here, so changing one is a code
+// change.
 
 export type CreditPack = {
   id: string;
   name: string;
   credits: number;
-  /** Smallest currency unit (cents). */
+  /** What the customer pays, in the smallest currency unit (piastres). */
   priceCents: number;
+  /** The regular price before the discount, same unit. */
+  listPriceCents: number;
   blurb: string;
   popular?: boolean;
 };
 
-export const CREDIT_CURRENCY = "usd";
+export const CREDIT_CURRENCY = "egp";
+
+/** The launch discount on every pack. */
+export const DISCOUNT_PERCENT = 50;
+
+const egp = (pounds: number) => pounds * 100;
+const discounted = (pounds: number) => egp(Math.round(pounds * (1 - DISCOUNT_PERCENT / 100)));
 
 export const CREDIT_PACKS: CreditPack[] = [
-  { id: "starter", name: "Starter", credits: 100, priceCents: 500, blurb: "Try it on a few products." },
-  { id: "creator", name: "Creator", credits: 500, priceCents: 1900, blurb: "For a shop's weekly ads.", popular: true },
-  { id: "studio", name: "Studio", credits: 2000, priceCents: 5900, blurb: "Agencies and big catalogues." },
+  { id: "starter", name: "Starter", credits: 100, listPriceCents: egp(100), priceCents: discounted(100), blurb: "Try it on a few products." },
+  { id: "creator", name: "Creator", credits: 1000, listPriceCents: egp(1000), priceCents: discounted(1000), blurb: "For a shop's regular ads.", popular: true },
+  { id: "studio", name: "Studio", credits: 5000, listPriceCents: egp(4000), priceCents: discounted(4000), blurb: "Agencies and big catalogues." },
 ];
 
 export function packById(id: string): CreditPack | undefined {
@@ -32,9 +41,13 @@ export function generationsIn(pack: CreditPack): number {
 }
 
 export function formatPrice(cents: number, currency = CREDIT_CURRENCY): string {
+  const amount = cents / 100;
+  if (currency.toLowerCase() === "egp") {
+    return `${amount.toLocaleString("en-US", { maximumFractionDigits: cents % 100 === 0 ? 0 : 2 })} EGP`;
+  }
   return new Intl.NumberFormat("en-US", {
     style: "currency",
     currency: currency.toUpperCase(),
     minimumFractionDigits: cents % 100 === 0 ? 0 : 2,
-  }).format(cents / 100);
+  }).format(amount);
 }

@@ -129,8 +129,8 @@ export default async function MasterOverview() {
   const machinery = [
     { name: "Gemini (copy & strategy)", ok: Boolean(process.env.GEMINI_API_KEY) || process.env.AI_TEXT_PROVIDER === "mock" },
     { name: "Pollinations key (images)", ok: Boolean(process.env.POLLINATIONS_API_KEY) },
-    { name: "Stripe payments", ok: Boolean(process.env.STRIPE_SECRET_KEY) },
-    { name: "Stripe webhook", ok: Boolean(process.env.STRIPE_WEBHOOK_SECRET) },
+    // Payments are InstaPay, credited by hand from Users → Add.
+    { name: "Payments: InstaPay (manual)", ok: true },
   ];
 
   const stats = [
